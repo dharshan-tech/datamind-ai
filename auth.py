@@ -4,6 +4,17 @@ import streamlit as st
 from supabase import create_client
 
 
+# Clean email input before sending it to Supabase
+def clean_email(email):
+    email = email.strip()
+
+    # Handle email accidentally pasted as a Markdown link
+    if email.startswith("[") and "](" in email:
+        email = email[1:].split("](", 1)[0]
+
+    return email.strip()
+
+
 def get_supabase_client():
     """Create a Supabase client for the current Streamlit session."""
 
@@ -26,10 +37,12 @@ def create_user_database():
 
 def register_user(user_id, email, password):
     try:
+        email = clean_email(email)
+
         supabase = get_supabase_client()
 
         response = supabase.auth.sign_up({
-            "email": email.strip(),
+            "email": email,
             "password": password,
             "options": {
                 "data": {
@@ -58,10 +71,12 @@ def register_user(user_id, email, password):
 
 def login_user(email, password):
     try:
+        email = clean_email(email)
+
         supabase = get_supabase_client()
 
         response = supabase.auth.sign_in_with_password({
-            "email": email.strip(),
+            "email": email,
             "password": password
         })
 
