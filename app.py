@@ -3,6 +3,8 @@ import streamlit as st
 import database
 import pandas as pd
 import auth
+import tempfile
+import os
 
 st.set_page_config(
     page_title="DataMind AI",
@@ -126,7 +128,6 @@ if not st.session_state.logged_in:
 
     login_tab, signup_tab = st.tabs(["Login", "Sign Up"])
 
-    # LOGIN
     with login_tab:
 
         with st.form("login_form"):
@@ -158,11 +159,9 @@ if not st.session_state.logged_in:
 
                 else:
                     st.error(
-                        "Login failed. Check your email and password, "
-                        "and verify your email address."
+                        "Login failed. Check your email and password."
                     )
 
-    # SIGNUP
     with signup_tab:
 
         with st.form("signup_form"):
@@ -170,7 +169,6 @@ if not st.session_state.logged_in:
             st.subheader("Create a new account")
 
             new_user_id = st.text_input("Create User ID")
-
             new_email = st.text_input("Email Address")
 
             new_password = st.text_input(
@@ -210,11 +208,31 @@ if not st.session_state.logged_in:
                     )
 
                     if success:
-                        st.success(message)
-
+                        st.success(
+                            "Account created successfully! "
+                            "You can now log in."
+                        )
                     else:
                         st.error(message)
 
+    st.stop()
+
+
+# GET CURRENT SUPABASE USER UUID
+supabase = auth.get_supabase_client()
+
+try:
+    current_user_response = supabase.auth.get_user()
+    current_user = current_user_response.user
+
+    if not current_user:
+        st.error("Your session has expired. Please log in again.")
+        st.stop()
+
+    auth_uuid = str(current_user.id)
+
+except Exception:
+    st.error("Could not verify your account. Please log in again.")
     st.stop()
 
 
@@ -280,51 +298,133 @@ st.header("📂 Upload Your Database")
 
 uploaded_file = st.file_uploader(
     "Choose a CSV, Excel or SQLite file",
-    type=["csv", "xlsx", "db", "sqlite"]
+    type=["csv", "xlsx", "db", "sqlite"],
+    key="database_uploader"
 )
 
 if uploaded_file is not None:
 
-    file_name = uploaded_file.name
+    file_name = os.path.basename(uploaded_file.name)
 
-    st.success(f"Uploaded: {file_name}")
+    st.write(f"Selected file: **{file_name}**")
 
-    if file_name.endswith(".csv"):
+    if st.button("Save Database to My Account"):
 
-        data = database.load_csv(uploaded_file)
+        try:
+            storage_path = f"{auth_uuid}/{file_name}"
 
-        st.subheader("Database Preview")
-        st.dataframe(data)
+            file_options = {
+                "content-type": (
+                    uploaded_file.type
+                    or "application/octet-stream"
+                ),
+                "upsert": "true"
+            }
 
-    elif file_name.endswith(".xlsx"):
-
-        data = database.load_excel(uploaded_file)
-
-        st.subheader("Database Preview")
-        st.dataframe(data)
-
-    elif file_name.endswith((".db", ".sqlite")):
-
-        import sqlite3
-
-        with open("uploaded_database.db", "wb") as f:
-            f.write(uploaded_file.getvalue())
-
-        tables = database.load_sqlite("uploaded_database.db")
-
-        st.subheader("Available Tables")
-        st.write(tables)
-
-        if tables:
-
-            selected_table = st.selectbox(
-                "Select a table",
-                tables
+            supabase.storage.from_("user-databases").upload(
+                path=storage_path,
+                file=uploaded_file.getvalue(),
+                file_options=file_options
             )
 
-            table_data = database.get_table_data(
-                "uploaded_database.db",
-                selected_table
+            st.success(
+                f"{file_name} saved successfully to your cloud storage!"
             )
 
-            st.dataframe(table_data)
+        except Exception as e:
+            st.error("Could not save the database to cloud storage.")
+            st.error(str(e))
+
+
+# PREVIEW UPLOADED FILE
+if uploaded_file is not None:
+
+    file_name = uploaded_file.name.lower()
+
+    try:
+
+        if file_name.endswith(".csv"):
+
+            data = database.load_csv(uploaded_file)
+
+            st.subheader("Database Preview")
+            st.dataframe(data)
+
+        elif file_name.endswith(".xlsx"):
+
+            data = database.load_excel(uploaded_file)
+
+            st.subheader("Database Preview")
+            st.dataframe(data)
+
+        elif file_name.endswith((".db", ".sqlite")):
+
+            with tempfile.NamedTemporaryFile(
+                suffix=".db",
+                delete=False
+            ) as temp_file:
+
+                temp_file.write(uploaded_file.getvalue())
+                temp_path = temp_file.name
+
+            try:
+                tables = database.load_sqlite(temp_path)
+
+                st.subheader("Available Tables")
+                st.write(tables)
+
+                if tables:
+
+                    selected_table = st.selectbox(
+                        "Select a table",
+                        tables
+                    )
+
+                    table_data = database.get_table_data(
+                        temp_path,
+                        selected_table
+                    )
+
+                    st.dataframe(table_data)
+
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+
+    except Exception as e:
+        st.error("Unable to preview this file.")
+        st.error(str(e))
+
+
+# MY SAVED DATABASES
+st.divider()
+
+st.header("☁️ My Saved Databases")
+
+try:
+
+    saved_files = supabase.storage.from_(
+        "user-databases"
+    ).list(auth_uuid)
+
+    if saved_files:
+
+        st.success("Your saved databases")
+
+        for saved_file in saved_files:
+
+            saved_name = saved_file.get("name")
+
+            if saved_name:
+                st.write(f"📁 {saved_name}")
+
+    else:
+        st.info(
+            "You haven't saved any databases yet. "
+            "Upload your first database above."
+        )
+
+except Exception as e:
+
+    st.error("Unable to retrieve your saved databases.")
+    st.error(str(e))
