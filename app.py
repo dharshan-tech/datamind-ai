@@ -98,9 +98,17 @@ label, p {
     color: #000000 !important;
 }
 
-/* Browse files button */
-[data-testid="stFileUploader"] button {
+/* Upload button text */
+[data-testid="stFileUploader"] button,
+[data-testid="stFileUploader"] button p,
+[data-testid="stFileUploader"] button span {
     color: #000000 !important;
+    opacity: 1 !important;
+}
+
+/* Upload button background */
+[data-testid="stFileUploader"] button {
+    background-color: #ffffff !important;
 }
 </style>
 """, unsafe_allow_html=True)
