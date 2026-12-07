@@ -1,75 +1,80 @@
 
-import sqlite3
-import hashlib
-import secrets
+import streamlit as st
+from supabase import create_client
+
+
+def get_supabase_client():
+    """Create a separate Supabase client for each Streamlit session."""
+
+    if "supabase_client" not in st.session_state:
+        url = st.secrets["SUPABASE_URL"]
+        key = st.secrets["SUPABASE_KEY"]
+
+        st.session_state["supabase_client"] = create_client(url, key)
+
+    return st.session_state["supabase_client"]
 
 
 def create_user_database():
-    connection = sqlite3.connect("users.db")
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            user_id TEXT PRIMARY KEY,
-            password_hash TEXT NOT NULL,
-            salt TEXT NOT NULL
-        )
-    """)
-
-    connection.commit()
-    connection.close()
+    # Supabase manages user accounts and profiles.
+    # No local users.db file is needed.
+    return True
 
 
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode(),
-        salt.encode(),
-        200000
-    ).hex()
-
-
-def register_user(user_id, password):
-    create_user_database()
-
-    connection = sqlite3.connect("users.db")
-
+def register_user(user_id, email, password):
     try:
-        salt = secrets.token_hex(16)
-        password_hash = hash_password(password, salt)
+        supabase = get_supabase_client()
 
-        connection.execute(
-            "INSERT INTO users VALUES (?, ?, ?)",
-            (user_id, password_hash, salt)
-        )
+        response = supabase.auth.sign_up({
+            "email": email.strip(),
+            "password": password,
+            "options": {
+                "data": {
+                    "user_id": user_id.strip()
+                }
+            }
+        })
 
-        connection.commit()
-        return True, "Account created successfully!"
+        if response.user:
+            return True, "Account created! Please verify your email before logging in."
 
-    except sqlite3.IntegrityError:
-        return False, "This User ID already exists."
+        return False, "Signup could not be completed."
 
-    finally:
-        connection.close()
+    except Exception as e:
+        return False, f"Signup error: {str(e)}"
 
 
-def login_user(user_id, password):
-    create_user_database()
+def login_user(email, password):
+    try:
+        supabase = get_supabase_client()
 
-    connection = sqlite3.connect("users.db")
+        response = supabase.auth.sign_in_with_password({
+            "email": email.strip(),
+            "password": password
+        })
 
-    user = connection.execute(
-        "SELECT password_hash, salt FROM users WHERE user_id = ?",
-        (user_id,)
-    ).fetchone()
+        if response.user and response.session:
+            st.session_state["supabase_user_id"] = (
+                response.user.user_metadata.get("user_id", "")
+            )
+            st.session_state["supabase_email"] = response.user.email
 
-    connection.close()
+            return True
 
-    if user is None:
         return False
 
-    stored_hash, salt = user
+    except Exception:
+        return False
 
-    entered_hash = hash_password(password, salt)
 
-    return secrets.compare_digest(stored_hash, entered_hash)
-        
+def logout_user():
+    try:
+        supabase = get_supabase_client()
+        supabase.auth.sign_out()
+    finally:
+        for key in [
+            "supabase_user_id",
+            "supabase_email",
+            "supabase_client"
+        ]:
+            st.session_state.pop(key, None)
