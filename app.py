@@ -396,29 +396,106 @@ if uploaded_file is not None:
         st.error(str(e))
 
 
-# MY SAVED DATABASES
-st.divider()
 
+# ==========================================
+# MY SAVED DATABASES
+# ==========================================
+
+st.divider()
 st.header("☁️ My Saved Databases")
 
 try:
 
-    saved_files = supabase.storage.from_(
-        "user-databases"
-    ).list(auth_uuid)
+    saved_files = database.list_saved_files(
+        supabase,
+        auth_uuid
+    )
 
     if saved_files:
 
-        st.success("Your saved databases")
+        st.success(f"You have {len(saved_files)} saved file(s).")
 
-        for saved_file in saved_files:
+        selected_saved_file = st.selectbox(
+            "Select a saved database",
+            saved_files,
+            key="saved_database_selector"
+        )
 
-            saved_name = saved_file.get("name")
+        if st.button("📂 Open Saved Database"):
 
-            if saved_name:
-                st.write(f"📁 {saved_name}")
+            with st.spinner("Opening your saved database..."):
+
+                file_bytes = database.download_saved_file(
+                    supabase,
+                    auth_uuid,
+                    selected_saved_file
+                )
+
+                opened_database = database.open_saved_database(
+                    selected_saved_file,
+                    file_bytes
+                )
+
+                st.session_state["opened_saved_database"] = (
+                    opened_database
+                )
+
+                st.session_state["opened_saved_name"] = (
+                    selected_saved_file
+                )
+
+        # DISPLAY OPENED DATABASE
+
+        if (
+            "opened_saved_database" in st.session_state
+            and st.session_state.get("opened_saved_name")
+            == selected_saved_file
+        ):
+
+            opened = st.session_state["opened_saved_database"]
+
+            st.divider()
+
+            st.subheader(
+                f"📊 Opened: {selected_saved_file}"
+            )
+
+            if opened["type"] in ["csv", "excel"]:
+
+                st.dataframe(
+                    opened["data"],
+                    use_container_width=True
+                )
+
+            elif opened["type"] == "sqlite":
+
+                tables = opened["tables"]
+
+                if tables:
+
+                    st.write("Available Tables:")
+
+                    selected_table = st.selectbox(
+                        "Choose a table to view",
+                        tables,
+                        key="saved_sqlite_table"
+                    )
+
+                    table_data = database.get_table_data(
+                        opened["path"],
+                        selected_table
+                    )
+
+                    st.dataframe(
+                        table_data,
+                        use_container_width=True
+                    )
+
+                else:
+                    st.warning("No tables found in this database.")
 
     else:
+
         st.info(
             "You haven't saved any databases yet. "
             "Upload your first database above."
@@ -426,5 +503,5 @@ try:
 
 except Exception as e:
 
-    st.error("Unable to retrieve your saved databases.")
+    st.error("Unable to open your saved databases.")
     st.error(str(e))
