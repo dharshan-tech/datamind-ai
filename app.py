@@ -1,3 +1,4 @@
+
 import streamlit as st
 import database
 import pandas as pd
@@ -11,18 +12,12 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-
-/* Main background */
 .stApp {
     background: linear-gradient(
-        135deg,
-        #080817 0%,
-        #171044 45%,
-        #092b46 100%
+        135deg, #080817 0%, #171044 45%, #092b46 100%
     );
 }
 
-/* Main heading */
 h1 {
     color: #a78bfa !important;
     font-size: 42px !important;
@@ -33,7 +28,6 @@ h2, h3 {
     color: #e0e7ff !important;
 }
 
-/* Login and signup forms */
 [data-testid="stForm"] {
     background: rgba(255, 255, 255, 0.07);
     padding: 30px;
@@ -42,7 +36,6 @@ h2, h3 {
     box-shadow: 0 8px 35px rgba(0, 0, 0, 0.3);
 }
 
-/* Input fields */
 .stTextInput input {
     background-color: #17172e !important;
     color: white !important;
@@ -50,7 +43,6 @@ h2, h3 {
     border-radius: 10px !important;
 }
 
-/* Buttons */
 .stButton button,
 .stFormSubmitButton button {
     background: linear-gradient(90deg, #7c3aed, #2563eb) !important;
@@ -61,7 +53,6 @@ h2, h3 {
     padding: 10px 20px !important;
 }
 
-/* Tabs */
 .stTabs [data-baseweb="tab"] {
     color: #c4b5fd !important;
     font-weight: bold;
@@ -71,25 +62,22 @@ h2, h3 {
     color: #38bdf8 !important;
 }
 
-/* Labels */
 label, p {
     color: #e2e8f0 !important;
 }
 
-/* Logged-in username in sidebar */
 [data-testid="stSidebar"] .user-info,
 [data-testid="stSidebar"] .user-info p {
     color: #000000 !important;
     font-weight: 700 !important;
 }
-/* Welcome success message - black text */
+
 [data-testid="stAlert"],
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] div {
     color: #000000 !important;
 }
 
-/* Database upload text - black */
 [data-testid="stFileUploader"],
 [data-testid="stFileUploader"] label,
 [data-testid="stFileUploader"] section,
@@ -98,7 +86,6 @@ label, p {
     color: #000000 !important;
 }
 
-/* Upload button text */
 [data-testid="stFileUploader"] button,
 [data-testid="stFileUploader"] button p,
 [data-testid="stFileUploader"] button span {
@@ -106,7 +93,6 @@ label, p {
     opacity: 1 !important;
 }
 
-/* Upload button background */
 [data-testid="stFileUploader"] button {
     background-color: #ffffff !important;
 }
@@ -114,7 +100,7 @@ label, p {
 """, unsafe_allow_html=True)
 
 
-# Initialize authentication
+# INITIALIZE AUTHENTICATION
 auth.create_user_database()
 
 if "logged_in" not in st.session_state:
@@ -147,7 +133,7 @@ if not st.session_state.logged_in:
 
             st.subheader("Login to your account")
 
-            user_id = st.text_input("User ID")
+            email = st.text_input("Email Address")
 
             password = st.text_input(
                 "Password",
@@ -158,17 +144,25 @@ if not st.session_state.logged_in:
 
             if login_button:
 
-                if auth.login_user(user_id.strip(), password):
+                if not email.strip() or not password:
+                    st.error("Please enter your email and password.")
+
+                elif auth.login_user(email.strip(), password):
 
                     st.session_state.logged_in = True
-                    st.session_state.user_id = user_id.strip()
+                    st.session_state.user_id = (
+                        st.session_state.get("supabase_user_id", "")
+                    )
 
                     st.rerun()
 
                 else:
-                    st.error("Invalid User ID or Password")
+                    st.error(
+                        "Login failed. Check your email and password, "
+                        "and verify your email address."
+                    )
 
-    # SIGN UP
+    # SIGNUP
     with signup_tab:
 
         with st.form("signup_form"):
@@ -176,6 +170,8 @@ if not st.session_state.logged_in:
             st.subheader("Create a new account")
 
             new_user_id = st.text_input("Create User ID")
+
+            new_email = st.text_input("Email Address")
 
             new_password = st.text_input(
                 "Create Password",
@@ -191,7 +187,12 @@ if not st.session_state.logged_in:
 
             if signup_button:
 
-                if not new_user_id.strip() or not new_password:
+                if (
+                    not new_user_id.strip()
+                    or not new_email.strip()
+                    or not new_password
+                    or not confirm_password
+                ):
                     st.error("Please fill in all fields.")
 
                 elif len(new_password) < 8:
@@ -204,11 +205,12 @@ if not st.session_state.logged_in:
 
                     success, message = auth.register_user(
                         new_user_id.strip(),
+                        new_email.strip(),
                         new_password
                     )
 
                     if success:
-                        st.success(message + " Please login.")
+                        st.success(message)
 
                     else:
                         st.error(message)
@@ -230,23 +232,12 @@ with st.sidebar:
 
     if st.button("Logout"):
 
+        auth.logout_user()
+
         st.session_state.logged_in = False
         st.session_state.pop("user_id", None)
 
         st.rerun()
-
-
-# DASHBOARD BACKGROUND
-st.markdown("""
-<style>
-.stApp {
-    background: linear-gradient(
-        135deg, #080817, #171044, #092b46
-    );
-    color: white;
-}
-</style>
-""", unsafe_allow_html=True)
 
 
 # MAIN DASHBOARD
@@ -315,12 +306,6 @@ if uploaded_file is not None:
     elif file_name.endswith((".db", ".sqlite")):
 
         import sqlite3
-
-        connection = sqlite3.connect(":memory:")
-
-        connection.executescript(
-            uploaded_file.getvalue().decode("utf-8")
-        ) if False else None
 
         with open("uploaded_database.db", "wb") as f:
             f.write(uploaded_file.getvalue())
