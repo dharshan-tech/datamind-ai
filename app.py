@@ -5,12 +5,25 @@ import pandas as pd
 import auth
 import tempfile
 import os
+import sqlite3
+import re
+from google import genai
+
+
+# ==================================================
+# PAGE CONFIGURATION
+# ==================================================
 
 st.set_page_config(
     page_title="DataMind AI",
     page_icon="🧠",
     layout="wide"
 )
+
+
+# ==================================================
+# CUSTOM DESIGN
+# ==================================================
 
 st.markdown("""
 <style>
@@ -38,7 +51,8 @@ h2, h3 {
     box-shadow: 0 8px 35px rgba(0, 0, 0, 0.3);
 }
 
-.stTextInput input {
+.stTextInput input,
+.stTextArea textarea {
     background-color: #17172e !important;
     color: white !important;
     border: 1px solid #6554a4 !important;
@@ -102,14 +116,248 @@ label, p {
 """, unsafe_allow_html=True)
 
 
+# ==================================================
+# AI DATABASE FUNCTIONS
+# ==================================================
+
+def get_database_connection(opened_database):
+
+    if opened_database["type"] == "sqlite":
+
+        db_path = opened_database["path"]
+
+        if not os.path.exists(db_path):
+            raise FileNotFoundError(
+                "Database file is no longer available. "
+                "Please open the saved database again."
+            )
+
+        connection = sqlite3.connect(db_path)
+
+    else:
+
+        connection = sqlite3.connect(":memory:")
+
+        opened_database["data"].to_sql(
+            "data",
+            connection,
+            index=False,
+            if_exists="replace"
+        )
+
+    connection.execute("PRAGMA query_only = ON")
+
+    return connection
+
+
+def get_database_schema(connection):
+
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        AND name NOT LIKE 'sqlite_%'
+        ORDER BY name
+    """)
+
+    tables = cursor.fetchall()
+
+    schema = []
+    allowed_tables = []
+
+    for table in tables:
+
+        table_name = table[0]
+        allowed_tables.append(table_name)
+
+        safe_table_name = table_name.replace('"', '""')
+
+        cursor.execute(
+            f'PRAGMA table_info("{safe_table_name}")'
+        )
+
+        columns = cursor.fetchall()
+
+        column_names = [
+            column[1] for column in columns
+        ]
+
+        schema.append(
+            f"Table: {table_name}\n"
+            f"Columns: {', '.join(column_names)}"
+        )
+
+    return "\n\n".join(schema), allowed_tables
+
+
+def generate_sql(question, schema):
+
+    api_key = st.secrets["GEMINI_API_KEY"]
+
+    client = genai.Client(api_key=api_key)
+
+    prompt = f"""
+You are an expert SQLite database assistant.
+
+Your task is to convert the user's question into ONE SQLite SELECT query.
+
+DATABASE SCHEMA:
+{schema}
+
+USER QUESTION:
+{question}
+
+RULES:
+1. Return only one valid SQLite SELECT query.
+2. Do not return explanations or Markdown.
+3. Never generate INSERT, UPDATE, DELETE, DROP, ALTER,
+   CREATE, ATTACH, DETACH or other modifying commands.
+4. Use only the tables and columns in the provided schema.
+5. Do not invent table names or column names.
+6. Use SQLite-compatible SQL.
+7. Do not include multiple SQL statements.
+8. If the question cannot be answered using this schema,
+   return SELECT 'The requested information is not available
+   in this database.' AS message;
+
+Return only the SQL query.
+"""
+
+    response = client.models.generate_content(
+        model="gemini-2.5-flash-lite",
+        contents=prompt
+    )
+
+    if not response.text:
+        raise ValueError("AI could not generate a database query.")
+
+    sql = response.text.strip()
+
+    sql = re.sub(
+        r"^```(?:sql)?\s*",
+        "",
+        sql,
+        flags=re.IGNORECASE
+    )
+
+    sql = re.sub(r"\s*```$", "", sql)
+
+    return sql.strip()
+
+
+def validate_sql(sql):
+
+    sql = sql.strip()
+
+    # Allow only one SQL statement.
+    sql = sql.rstrip(";").strip()
+
+    if ";" in sql:
+        raise ValueError("Multiple SQL statements are not allowed.")
+
+    # Only SELECT statements are accepted.
+    if not re.match(r"^SELECT\b", sql, re.IGNORECASE):
+        raise ValueError("Only read-only SELECT queries are allowed.")
+
+    # Reject SQL comments.
+    if "--" in sql or "/*" in sql or "*/" in sql:
+        raise ValueError("SQL comments are not allowed.")
+
+    forbidden_words = [
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "ATTACH",
+        "DETACH",
+        "REPLACE",
+        "VACUUM",
+        "PRAGMA",
+        "REINDEX",
+        "ANALYZE",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK"
+    ]
+
+    for word in forbidden_words:
+
+        pattern = r"\b" + word + r"\b"
+
+        if re.search(pattern, sql, re.IGNORECASE):
+            raise ValueError(
+                "This query contains a restricted SQL command."
+            )
+
+    return sql
+
+
+def execute_sql(connection, sql, allowed_tables):
+
+    sql = validate_sql(sql)
+
+    # Restrict SQLite to reading the existing database tables.
+    def read_only_authorizer(
+        action,
+        arg1,
+        arg2,
+        database_name,
+        trigger_name
+    ):
+
+        allowed_actions = [
+            sqlite3.SQLITE_SELECT,
+            sqlite3.SQLITE_READ,
+            sqlite3.SQLITE_FUNCTION
+        ]
+
+        if hasattr(sqlite3, "SQLITE_RECURSIVE"):
+            allowed_actions.append(sqlite3.SQLITE_RECURSIVE)
+
+        if action not in allowed_actions:
+            return sqlite3.SQLITE_DENY
+
+        if action == sqlite3.SQLITE_READ:
+
+            if arg1 not in allowed_tables:
+                return sqlite3.SQLITE_DENY
+
+        return sqlite3.SQLITE_OK
+
+    connection.set_authorizer(read_only_authorizer)
+
+    cursor = connection.execute(sql)
+
+    columns = [
+        item[0]
+        for item in (cursor.description or [])
+    ]
+
+    rows = cursor.fetchmany(200)
+
+    result = pd.DataFrame(rows, columns=columns)
+
+    return result
+
+
+# ==================================================
 # INITIALIZE AUTHENTICATION
+# ==================================================
+
 auth.create_user_database()
 
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
 
 
+# ==================================================
 # LOGIN AND SIGNUP PAGE
+# ==================================================
+
 if not st.session_state.logged_in:
 
     st.markdown(
@@ -151,6 +399,7 @@ if not st.session_state.logged_in:
                 elif auth.login_user(email.strip(), password):
 
                     st.session_state.logged_in = True
+
                     st.session_state.user_id = (
                         st.session_state.get("supabase_user_id", "")
                     )
@@ -218,10 +467,14 @@ if not st.session_state.logged_in:
     st.stop()
 
 
+# ==================================================
 # GET CURRENT SUPABASE USER UUID
+# ==================================================
+
 supabase = auth.get_supabase_client()
 
 try:
+
     current_user_response = supabase.auth.get_user()
     current_user = current_user_response.user
 
@@ -236,7 +489,10 @@ except Exception:
     st.stop()
 
 
+# ==================================================
 # LOGOUT
+# ==================================================
+
 with st.sidebar:
 
     st.markdown(
@@ -253,12 +509,24 @@ with st.sidebar:
         auth.logout_user()
 
         st.session_state.logged_in = False
-        st.session_state.pop("user_id", None)
+
+        for key in [
+            "user_id",
+            "opened_saved_database",
+            "opened_saved_name",
+            "ai_result",
+            "ai_question",
+            "ai_result_database"
+        ]:
+            st.session_state.pop(key, None)
 
         st.rerun()
 
 
+# ==================================================
 # MAIN DASHBOARD
+# ==================================================
+
 st.title("🧠 DataMind AI")
 
 st.subheader("Your Universal AI Database Assistant")
@@ -273,7 +541,10 @@ st.success("Welcome to DataMind AI!")
 st.divider()
 
 
+# ==================================================
 # FEATURES
+# ==================================================
+
 st.header("🚀 What You Can Do")
 
 col1, col2, col3 = st.columns(3)
@@ -284,7 +555,7 @@ with col1:
 
 with col2:
     st.subheader("🔗 Connect Database")
-    st.write("Connect your existing database.")
+    st.write("Live database connections are planned.")
 
 with col3:
     st.subheader("💬 AI Assistant")
@@ -293,7 +564,10 @@ with col3:
 st.divider()
 
 
+# ==================================================
 # DATABASE UPLOAD
+# ==================================================
+
 st.header("📂 Upload Your Database")
 
 uploaded_file = st.file_uploader(
@@ -311,6 +585,7 @@ if uploaded_file is not None:
     if st.button("Save Database to My Account"):
 
         try:
+
             storage_path = f"{auth_uuid}/{file_name}"
 
             file_options = {
@@ -332,11 +607,15 @@ if uploaded_file is not None:
             )
 
         except Exception as e:
+
             st.error("Could not save the database to cloud storage.")
             st.error(str(e))
 
 
+# ==================================================
 # PREVIEW UPLOADED FILE
+# ==================================================
+
 if uploaded_file is not None:
 
     file_name = uploaded_file.name.lower()
@@ -368,6 +647,7 @@ if uploaded_file is not None:
                 temp_path = temp_file.name
 
             try:
+
                 tables = database.load_sqlite(temp_path)
 
                 st.subheader("Available Tables")
@@ -388,20 +668,22 @@ if uploaded_file is not None:
                     st.dataframe(table_data)
 
             finally:
+
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
 
     except Exception as e:
+
         st.error("Unable to preview this file.")
         st.error(str(e))
 
 
-
-# ==========================================
+# ==================================================
 # MY SAVED DATABASES
-# ==========================================
+# ==================================================
 
 st.divider()
+
 st.header("☁️ My Saved Databases")
 
 try:
@@ -444,7 +726,14 @@ try:
                     selected_saved_file
                 )
 
+                # Clear previous AI answer when opening another database.
+                st.session_state.pop("ai_result", None)
+                st.session_state.pop("ai_question", None)
+                st.session_state.pop("ai_result_database", None)
+
+        # --------------------------------------------------
         # DISPLAY OPENED DATABASE
+        # --------------------------------------------------
 
         if (
             "opened_saved_database" in st.session_state
@@ -493,6 +782,129 @@ try:
 
                 else:
                     st.warning("No tables found in this database.")
+
+            # ==================================================
+            # AI DATABASE ASSISTANT
+            # ==================================================
+
+            st.divider()
+
+            st.header("💬 Ask DataMind AI")
+
+            st.write(
+                "Ask questions about the database you just opened. "
+                "For example: Which employee has the highest salary?"
+            )
+
+            with st.form("ai_question_form"):
+
+                user_question = st.text_input(
+                    "Ask your database question",
+                    placeholder="Example: Show the top 5 customers"
+                )
+
+                ask_button = st.form_submit_button(
+                    "✨ Ask AI"
+                )
+
+            if ask_button:
+
+                if not user_question.strip():
+
+                    st.warning("Please enter a question.")
+
+                else:
+
+                    try:
+
+                        with st.spinner(
+                            "DataMind AI is analysing your database..."
+                        ):
+
+                            connection = get_database_connection(opened)
+
+                            try:
+
+                                schema, allowed_tables = (
+                                    get_database_schema(connection)
+                                )
+
+                                if not allowed_tables:
+                                    raise ValueError(
+                                        "No readable tables were found."
+                                    )
+
+                                generated_sql = generate_sql(
+                                    user_question,
+                                    schema
+                                )
+
+                                result = execute_sql(
+                                    connection,
+                                    generated_sql,
+                                    allowed_tables
+                                )
+
+                            finally:
+
+                                connection.close()
+
+                        st.session_state["ai_result"] = result
+                        st.session_state["ai_question"] = user_question
+                        st.session_state["ai_result_database"] = (
+                            selected_saved_file
+                        )
+
+                    except Exception as e:
+
+                        st.session_state.pop("ai_result", None)
+
+                        st.error(
+                            "I couldn't answer that question. "
+                            "Please check your question or try again."
+                        )
+
+                        st.caption(str(e))
+
+            # --------------------------------------------------
+            # DISPLAY AI RESULT
+            # --------------------------------------------------
+
+            if (
+                "ai_result" in st.session_state
+                and st.session_state.get("ai_result_database")
+                == selected_saved_file
+            ):
+
+                st.subheader("🤖 DataMind AI Result")
+
+                st.write(
+                    f"**Your question:** "
+                    f"{st.session_state['ai_question']}"
+                )
+
+                result = st.session_state["ai_result"]
+
+                if result.empty:
+
+                    st.info("No matching records were found.")
+
+                else:
+
+                    st.success(
+                        f"Found {len(result)} result row(s)."
+                    )
+
+                    st.dataframe(
+                        result,
+                        use_container_width=True
+                    )
+
+                    if len(result) == 200:
+                        st.caption(
+                            "Showing the first 200 rows. "
+                            "Refine your question for a smaller result."
+                        )
 
     else:
 
