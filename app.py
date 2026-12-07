@@ -7,6 +7,7 @@ import tempfile
 import os
 import sqlite3
 import re
+import pymysql
 from google import genai
 
 
@@ -251,17 +252,14 @@ def validate_sql(sql):
 
     sql = sql.strip()
 
-    # Allow only one SQL statement.
     sql = sql.rstrip(";").strip()
 
     if ";" in sql:
         raise ValueError("Multiple SQL statements are not allowed.")
 
-    # Only SELECT statements are accepted.
     if not re.match(r"^SELECT\b", sql, re.IGNORECASE):
         raise ValueError("Only read-only SELECT queries are allowed.")
 
-    # Reject SQL comments.
     if "--" in sql or "/*" in sql or "*/" in sql:
         raise ValueError("SQL comments are not allowed.")
 
@@ -300,7 +298,6 @@ def execute_sql(connection, sql, allowed_tables):
 
     sql = validate_sql(sql)
 
-    # Restrict SQLite to reading the existing database tables.
     def read_only_authorizer(
         action,
         arg1,
@@ -342,6 +339,27 @@ def execute_sql(connection, sql, allowed_tables):
     result = pd.DataFrame(rows, columns=columns)
 
     return result
+
+
+# ==================================================
+# TIDB CLOUD CONNECTION
+# ==================================================
+
+def connect_to_tidb():
+
+    connection = pymysql.connect(
+        host=st.secrets["TIDB_HOST"],
+        port=int(st.secrets["TIDB_PORT"]),
+        user=st.secrets["TIDB_USER"],
+        password=st.secrets["TIDB_PASSWORD"],
+        database=st.secrets["TIDB_DATABASE"],
+        ssl_ca=st.secrets["TIDB_CA_PATH"],
+        ssl_verify_cert=True,
+        ssl_verify_identity=True,
+        connect_timeout=15
+    )
+
+    return connection
 
 
 # ==================================================
@@ -555,11 +573,54 @@ with col1:
 
 with col2:
     st.subheader("🔗 Connect Database")
-    st.write("Live database connections are planned.")
+    st.write("Connect to a live TiDB/MySQL database.")
 
 with col3:
     st.subheader("💬 AI Assistant")
     st.write("Ask questions in natural language.")
+
+st.divider()
+
+
+# ==================================================
+# CONNECT TO TIDB CLOUD
+# ==================================================
+
+st.header("🔗 Connect to Live Database")
+
+st.write(
+    "Test your connection to your TiDB Cloud database."
+)
+
+if st.button("🔌 Test TiDB Connection"):
+
+    try:
+
+        with st.spinner("Connecting to TiDB Cloud..."):
+
+            connection = connect_to_tidb()
+
+            try:
+
+                cursor = connection.cursor()
+
+                cursor.execute("SELECT VERSION()")
+
+                version = cursor.fetchone()
+
+            finally:
+
+                connection.close()
+
+        st.success("Successfully connected to TiDB Cloud!")
+
+        st.write("TiDB Server Version:", version[0])
+
+    except Exception as e:
+
+        st.error("TiDB connection failed.")
+
+        st.caption(str(e))
 
 st.divider()
 
@@ -726,7 +787,6 @@ try:
                     selected_saved_file
                 )
 
-                # Clear previous AI answer when opening another database.
                 st.session_state.pop("ai_result", None)
                 st.session_state.pop("ai_question", None)
                 st.session_state.pop("ai_result_database", None)
