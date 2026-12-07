@@ -1,3 +1,4 @@
+
 import traceback
 import streamlit as st
 from supabase import create_client
@@ -19,25 +20,11 @@ def get_supabase_client():
 
 
 def create_user_database():
-    # User accounts are managed by Supabase.
+    # Supabase manages user accounts and profiles.
     return True
 
 
-def get_error_details(error):
-    """Extract the original error for debugging."""
-
-    original = error.__cause__ or error.__context__
-
-    if original:
-        return (
-            f"{type(original).__name__}: {str(original)}"
-        )
-
-    return f"{type(error).__name__}: {str(error)}"
-
-
 def register_user(user_id, email, password):
-
     try:
         supabase = get_supabase_client()
 
@@ -60,15 +47,16 @@ def register_user(user_id, email, password):
 
         return False, "Account creation could not be completed."
 
-    except Exception as e:
+    except Exception:
+        error_details = traceback.format_exc()
 
-        details = get_error_details(e)
-
-        return False, f"Signup error: {details}"
+        return False, (
+            "SUPABASE SIGNUP ERROR:\n\n"
+            + error_details
+        )
 
 
 def login_user(email, password):
-
     try:
         supabase = get_supabase_client()
 
@@ -78,7 +66,6 @@ def login_user(email, password):
         })
 
         if response.user and response.session:
-
             st.session_state["supabase_user_id"] = (
                 response.user.user_metadata.get("user_id", "")
             )
@@ -89,15 +76,12 @@ def login_user(email, password):
 
         return False
 
-    except Exception as e:
-
-        st.session_state["login_error"] = get_error_details(e)
-
+    except Exception:
+        st.session_state["login_error"] = traceback.format_exc()
         return False
 
 
 def logout_user():
-
     try:
         supabase = get_supabase_client()
         supabase.auth.sign_out()
