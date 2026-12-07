@@ -82,7 +82,26 @@ label, p {
     color: #000000 !important;
     font-weight: 700 !important;
 }
+/* Welcome success message - black text */
+[data-testid="stAlert"],
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] div {
+    color: #000000 !important;
+}
 
+/* Database upload text - black */
+[data-testid="stFileUploader"],
+[data-testid="stFileUploader"] label,
+[data-testid="stFileUploader"] section,
+[data-testid="stFileUploader"] span,
+[data-testid="stFileUploader"] small {
+    color: #000000 !important;
+}
+
+/* Browse files button */
+[data-testid="stFileUploader"] button {
+    color: #000000 !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
